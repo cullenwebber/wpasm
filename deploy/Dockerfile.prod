@@ -1,0 +1,30 @@
+# Self-contained production image for wpasm (~3 MB FROM scratch, zero libc)
+#
+# Build:
+#   docker build --platform linux/amd64 -f deploy/Dockerfile.prod -t wpasm:prod .
+#
+# Stage 1: Assemble & statically link zero-libc x86-64 ELF64 binary
+FROM alpine:3.21 AS builder
+RUN apk add --no-cache nasm binutils bash
+WORKDIR /src
+COPY build.sh ./
+COPY src ./src
+RUN ./build.sh build && \
+    readelf -d build/wp-fcgi | grep -q "There is no dynamic section" && \
+    mkdir -p /rootfs/tmp /rootfs/var/www/wordpress /rootfs/usr/local/bin && \
+    chmod 1777 /rootfs/tmp && \
+    cp build/wp-fcgi /rootfs/usr/local/bin/wp-fcgi
+COPY static/ /rootfs/var/www/wordpress/
+
+# Stage 2: Minimal scratch runtime — zero OS, zero shell, zero libc!
+FROM scratch
+COPY --from=builder /rootfs /
+WORKDIR /var/www/wordpress
+ENV TZ=UTC \
+    WP_ABSPATH=/var/www/wordpress/ \
+    WP_TABLE_PREFIX=wp_ \
+    WP_TURBO=1 \
+    WP_HTTP_PORT=80 \
+    WP_FCGI_CHILDREN=4
+EXPOSE 80
+ENTRYPOINT ["/usr/local/bin/wp-fcgi"]

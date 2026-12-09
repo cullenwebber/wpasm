@@ -1,0 +1,13 @@
+# Caddy reverse proxy for wpasm production deployment
+# Automatic HTTPS (Let's Encrypt), HTTP/2, HTTP/3 (QUIC), and upstream /healthz checks.
+# Set SITE_ADDRESS in .env (default ":80" for local/IP testing, or "example.com" for auto-HTTPS).
+
+{$SITE_ADDRESS::80} {
+	reverse_proxy wp-asm:80 {
+		health_uri /healthz
+		health_interval 10s
+		health_timeout 2s
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+	}
+}

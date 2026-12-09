@@ -1,0 +1,65 @@
+name: Native x86-64 Linux CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install NASM & binutils
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nasm binutils curl
+
+      - name: Build zero-libc static ELF64 binary
+        run: |
+          ./build.sh build
+          ls -lh build/wp-fcgi
+          readelf -d build/wp-fcgi | tee /tmp/readelf.txt
+          grep -q "There is no dynamic section" /tmp/readelf.txt
+
+      - name: Verify native io_uring HTTP/1.1 engine, /healthz, auto-respawn & graceful SIGTERM
+        run: |
+          WP_TURBO=1 WP_HTTP_PORT=18084 WP_FCGI_CHILDREN=2 WP_ABSPATH="$(pwd)/static/" ./build/wp-fcgi &
+          MASTER_PID=$!
+          sleep 1
+
+          BODY=$(curl -fsS http://127.0.0.1:18084/healthz)
+          test "$BODY" = "ok"
+          echo "[PASS] GET /healthz -> ok"
+
+          ETAG=$(curl -fsSI -H "Accept-Encoding: gzip" http://127.0.0.1:18084/readme.html | awk -F': ' 'tolower($1)=="etag"{gsub(/\r/,"",$2); print $2}')
+          test -n "$ETAG"
+          CODE304=$(curl -s -o /dev/null -w "%{http_code}" -H "If-None-Match: $ETAG" http://127.0.0.1:18084/readme.html)
+          test "$CODE304" = "304"
+          echo "[PASS] Static asset ETag=$ETAG -> 304 Not Modified"
+
+          WORKER_PID=$(pgrep -P "$MASTER_PID" | head -1)
+          test -n "$WORKER_PID"
+          kill -9 "$WORKER_PID"
+          sleep 1
+          NEW_CNT=$(pgrep -P "$MASTER_PID" | wc -l)
+          test "$NEW_CNT" -eq 2
+          test "$(curl -fsS http://127.0.0.1:18084/healthz)" = "ok"
+          echo "[PASS] Worker auto-respawn verified (2/2 workers live after SIGKILL)"
+
+          T0=$(date +%s)
+          kill -TERM "$MASTER_PID"
+          wait "$MASTER_PID"
+          STATUS=$?
+          T1=$(date +%s)
+          test "$STATUS" -eq 0
+          test $((T1 - T0)) -le 2
+          echo "[PASS] Graceful SIGTERM exited 0 in $((T1 - T0))s"
+
+      - name: Build self-contained FROM scratch production Docker image
+        run: |
+          docker build --platform linux/amd64 -f deploy/Dockerfile.prod -t wpasm:prod .
+          docker images wpasm:prod --format "Image size: {{.Size}}"
