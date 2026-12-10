@@ -421,13 +421,8 @@ wp_template_loader:
     cmp qword [g_wp_use_themes], 0
     je .no_themes
 
-    ; do_action('template_redirect')
-    lea rdi, [s_template_redirect]
-    call str_from_cstr
-    mov rdi, rax
-    xor esi, esi
-    xor edx, edx
-    call do_action
+    ; do_action('template_redirect') already ran in wp-blog-header.asm
+    ; (wp-blog-header.php:212 fires it exactly once, before the hierarchy below).
 
     ; 1. is_feed() && empty($doing_rss)
     call is_feed

@@ -442,3 +442,18 @@ do_action:
     pop r12
     pop rbx
     ret
+
+section .text
+global hook_tag_exists
+hook_tag_exists:
+    mov rsi, rdi
+    mov rdi, [g_wp_filter]
+    test rdi, rdi
+    jz .absent
+    mov rax, [g_arena_req_gen]
+    cmp rax, [g_wp_filter_gen]
+    jne .absent
+    jmp arr_get_str
+.absent:
+    xor eax, eax
+    ret

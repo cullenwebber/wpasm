@@ -941,6 +941,28 @@ wp_admin_boot:
     call adm_die_tr
 .pg_perm_ok:
     mov rdi, rbx
+    mov rsi, [g_pagenow]
+    call get_plugin_page_hook
+    test rax, rax
+    jz .pg_check_file
+    cmp qword [rax + STR_LEN], 0
+    je .pg_check_file
+    mov r12, rax
+    mov rdi, [g_GET]
+    lea rsi, [s_ad_k_noheader_bytes]
+    call adm_arr_isset
+    test rax, rax
+    jnz .pg_do_hook
+    call wp_admin_header
+.pg_do_hook:
+    mov rdi, r12
+    xor esi, esi
+    xor edx, edx
+    call do_action
+    jmp .pg_footer
+
+.pg_check_file:
+    mov rdi, rbx
     xor esi, esi
     call validate_file
     test rax, rax
@@ -949,12 +971,8 @@ wp_admin_boot:
     call adm_die_tr
 .pg_valid:
     ; admin.php:60-71: check file_exists(ABSPATH . "wp-content/plugins/$plugin_page")
-    mov rdi, [g_abspath]
-    lea rsi, [s_ad_plug_pfx]
-    mov rdx, rbx
-    call adm_str_cat3
-    mov rdi, rax
-    call adm_file_exists
+    mov rdi, rbx
+    call _ad_plugin_file_exists
     test rax, rax
     jz .pg_cant_load
 
@@ -971,6 +989,7 @@ wp_admin_boot:
     call _ad_is_plugin_active
     test rax, rax
     jnz .pg_abort_clean
+.pg_footer:
     call wp_admin_footer
 .pg_abort_clean:
     xor edi, edi
@@ -995,6 +1014,17 @@ wp_admin_boot:
     pop r12
     pop rbx
     ret
+
+; file_exists(ABSPATH . "wp-content/plugins/" . file)
+_ad_plugin_file_exists:
+    sub rsp, 8
+    mov rdx, rdi
+    mov rdi, [g_abspath]
+    lea rsi, [s_ad_plug_pfx]
+    call adm_str_cat3
+    mov rdi, rax
+    add rsp, 8
+    jmp adm_file_exists
 
 ; Helper: _ad_is_plugin_active(Str* plugin_file) -> 1 if in active_plugins option, else 0
 _ad_is_plugin_active:
@@ -1203,7 +1233,15 @@ wp_admin_menu_header:
     ECHO_LIT s_mh_li_o
     mov rdi, [rsp + 16]
     call adm_echo_s
+    mov rdi, r15
+    call _ad_plugin_file_exists
+    test rax, rax
+    jz .top_core_url
+    ECHO_LIT s_mh_ad_pg
+    jmp .top_file
+.top_core_url:
     ECHO_LIT s_mh_ad_pfx
+.top_file:
     mov rdi, r15
     call adm_echo_s
     ECHO_LIT s_mh_sq
@@ -1328,7 +1366,35 @@ wp_admin_menu_header:
     ECHO_LIT s_mh_li_o
     mov rdi, [rsp + 16]
     call adm_echo_s
+    mov rdi, r15
+    mov rsi, r13
+    call get_plugin_page_hook
+    test rax, rax
+    jz .sub_check_file
+    cmp qword [rax + STR_LEN], 0
+    jne .sub_plugin_url
+.sub_check_file:
+    mov rdi, r15
+    call _ad_plugin_file_exists
+    test rax, rax
+    jz .sub_core_url
+.sub_plugin_url:
+    mov rdi, [g_pagenow]
+    lea rsi, [s_fn_admin]
+    call str_eq
+    test rax, rax
+    jz .sub_parent_url
+    ECHO_LIT s_mh_ad_pg
+    jmp .sub_file
+.sub_parent_url:
     ECHO_LIT s_mh_ad_pfx
+    mov rdi, r13
+    call adm_echo_s
+    ECHO_LIT s_mh_q_pg
+    jmp .sub_file
+.sub_core_url:
+    ECHO_LIT s_mh_ad_pfx
+.sub_file:
     mov rdi, r15
     call adm_echo_s
     ECHO_LIT s_mh_sq

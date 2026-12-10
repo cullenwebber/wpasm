@@ -9,6 +9,7 @@ default rel
 %define WP_IMPL_SETTINGS
 %include "wp_api.inc"
 extern wpasm_sec_boot_request
+extern wp_shop_boot
 
 section .rodata
 k_REQUEST_URI:      db "REQUEST_URI", 0
@@ -337,6 +338,8 @@ wp_settings_boot:
     xor esi, esi
     xor edx, edx
     call do_action
+
+    call wp_shop_boot
 
     lea rdi, [h_plugins_loaded]
     call str_from_cstr

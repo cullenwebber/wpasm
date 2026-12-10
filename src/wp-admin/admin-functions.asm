@@ -3669,6 +3669,8 @@ get_admin_page_title:
     push rbx
     push r12
     push r13
+    push r14
+    sub rsp, 8
     mov rax, [g_title]
     test rax, rax
     jz .find
@@ -3731,16 +3733,17 @@ get_admin_page_title:
     jmp .mloop
 
 .scan_sub:
-    mov r12, [g_submenu]
-    test r12, r12
+    mov r14, [g_submenu]
+    test r14, r14
     jz .ret_empty
-    mov rdi, r12
-    mov rsi, rbx
-    call arr_get_str
-    test rax, rax
+    mov r14, [r14 + ARR_HEAD]
+.next_parent:
+    test r14, r14
     jz .ret_empty
+    mov rax, [r14 + ENTRY_VAL]
+    mov r14, [r14 + ENTRY_NEXT]
     cmp qword [rax + ZVAL_TYPE], Z_ARRAY
-    jne .ret_empty
+    jne .next_parent
     mov r12, [rax + ZVAL_VAL]
     mov rdi, r12
     call arr_iter_reset
@@ -3748,7 +3751,7 @@ get_admin_page_title:
     mov rdi, r12
     call arr_iter_next
     test rax, rax
-    jz .ret_empty
+    jz .next_parent
     mov rax, [rax + ENTRY_VAL]
     cmp qword [rax + ZVAL_TYPE], Z_ARRAY
     jne .sloop
@@ -3792,6 +3795,8 @@ get_admin_page_title:
 .ret_empty:
     lea rax, [s_af_empty]
 .done:
+    add rsp, 8
+    pop r14
     pop r13
     pop r12
     pop rbx
@@ -3835,10 +3840,10 @@ add_menu_page:
     mov r12, rdi                ; page_title
     mov r13, rsi                ; menu_title
     mov r14, rdx                ; access_level
+    mov rbx, r8                 ; fn
     mov rdi, rcx
     call plugin_basename
     mov r15, rax                ; file
-    mov rbx, r8                 ; fn
 
     call arr_new
     push rax
@@ -3914,7 +3919,7 @@ add_submenu_page:
     push r13
     push r14
     push r15
-    sub rsp, 16
+    sub rsp, 32
     mov [rsp + 0], rsi          ; page_title
     mov [rsp + 8], rdx          ; menu_title
     mov r14, rcx                ; access_level
@@ -3940,6 +3945,35 @@ add_submenu_page:
     mov rsi, r12
     mov rdx, rax
     call arr_set_str
+    mov rdi, r12
+    mov rsi, r15
+    call str_eq
+    test rax, rax
+    jnz .push_item
+    mov rax, [g_menu]
+    mov rax, [rax + ARR_HEAD]
+.copy_parent:
+    test rax, rax
+    jz .push_item
+    mov [rsp + 16], rax
+    mov rax, [rax + ENTRY_VAL]
+    mov rdi, [rax + ZVAL_VAL]
+    mov esi, 2
+    call arr_get_int
+    mov rdi, rax
+    call zval_to_str
+    mov rdi, rax
+    mov rsi, r12
+    call str_eq
+    mov rcx, [rsp + 16]
+    test rax, rax
+    jnz .add_parent
+    mov rax, [rcx + ENTRY_NEXT]
+    jmp .copy_parent
+.add_parent:
+    mov rdi, r13
+    mov rsi, [rcx + ENTRY_VAL]
+    call arr_push
     jmp .push_item
 .have_sub:
     mov r13, [rax + ZVAL_VAL]
@@ -3985,7 +4019,7 @@ add_submenu_page:
     call add_action
 .done:
     mov rax, r12
-    add rsp, 16
+    add rsp, 32
     pop r15
     pop r14
     pop r13
@@ -4813,9 +4847,17 @@ get_plugin_page_hookname:
 ; Str* get_plugin_page_hook(Str* plugin_page, Str* parent_page)
 ; ============================================================================
 global get_plugin_page_hook
+extern hook_tag_exists
 get_plugin_page_hook:
-    ; No runtime plugin hooks registered dynamically; return empty string
+    push rbx
+    call get_plugin_page_hookname
+    mov rbx, rax
+    mov rdi, rax
+    call hook_tag_exists
+    test rax, rax
     lea rax, [s_af_empty]
+    cmovnz rax, rbx
+    pop rbx
     ret
 
 ; ============================================================================

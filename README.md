@@ -5,6 +5,7 @@ A standalone CMS written in pure x86-64 Linux NASM assembly — a single **2 MB 
 - **Publishing & Admin**: full admin dashboard, post/page editor, comments & moderation, categories, links, users, themes, feeds, and XML-RPC.
 - **Turbo Mode (`WP_TURBO=1`)**: native `io_uring`/`epoll` HTTP/1.1 server with a 32 MiB shared-memory page & asset cache, per-worker L1 cache, pure-assembly Dynamic Huffman gzip, and instant cache invalidation on writes.
 - **Built-in Security**: compiled-in **WPASM Security** plugin with custom login URL hiding, XML-RPC kill-switch, cross-worker brute-force lockouts, author enumeration blocking, and security headers.
+- **Built-in Shop**: compiled-in **WP Shop** plugin in the 2005 style: any post with a `price` custom field becomes a product (optional `sku`, `stock`, `image`), with a Shop page grid, product pages, cookie cart, checkout (cheque, PayPal, or a test card gateway), stock tracking, and Shop admin screens for orders, products and settings. Products load in batched queries, so a page full of products costs no more database queries than one.
 - **Simple Storage**: works out of the box with embedded MariaDB (synced to Cloudflare R2 / S3), or connects to any external MySQL/MariaDB via `DATABASE_URL`.
 
 ## Benchmarks

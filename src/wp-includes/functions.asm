@@ -30,6 +30,7 @@ global get_userdata
 global update_user_cache
 global user_pass_ok
 global get_post
+global wp_prime_posts
 global get_page
 global get_posts
 global get_post_meta
@@ -239,6 +240,7 @@ sql_ins_opt_cols:   db " (option_name, option_value, option_description, autoloa
 sql_del_from:       db "DELETE FROM ", 0
 sql_sel_all_from:   db "SELECT * FROM ", 0
 sql_where_id_eq:    db " WHERE ID = ", 0
+sql_where_id_in:    db " WHERE ID IN (", 0
 sql_where_catid_eq: db " WHERE cat_ID = ", 0
 sql_where_ulvl_gt0: db " WHERE user_level > 0", 0
 sql_sel_cnt_user:   db "SELECT COUNT(*) FROM ", 0
@@ -2542,6 +2544,101 @@ get_post:
     add rsp, BUF_SIZE + 8
     pop r12
     pop rbx
+    ret
+
+; ============================================================================
+; wpasm extension (no PHP counterpart)
+; void wp_prime_posts(PhpArray* ids) -- ids: values are int (or numeric) ZVals.
+; Loads every id not already in the post cache with ONE "SELECT * ... WHERE ID IN (...)"
+; and caches the rows exactly as get_post() would, so later get_post()/get_permalink()
+; calls for them cost no queries. Plugins use it to avoid N+1 lookups.
+; ============================================================================
+wp_prime_posts:
+    test rdi, rdi
+    jz .rv
+    push rbx
+    push r12
+    push r13
+    push r14
+    sub rsp, BUF_SIZE + 8       ; [0..31] sql buf, [32] scratch id
+    mov r12, rdi
+    lea rdi, [s_ck_posts]
+    call _get_subcache
+    mov r13, rax                ; post_cache
+    lea rdi, [rsp]
+    mov rsi, 128
+    call buf_init
+    lea rdi, [rsp]
+    lea rsi, [sql_sel_all_from]
+    call buf_append_cstr
+    lea rdi, [rsp]
+    mov rsi, [g_wpdb + WPDB_POSTS]
+    call buf_append_str
+    lea rdi, [rsp]
+    lea rsi, [sql_where_id_in]
+    call buf_append_cstr
+    xor ebx, ebx                ; ids appended
+    mov r14, [r12 + ARR_HEAD]
+.id_loop:
+    test r14, r14
+    jz .ids_done
+    mov rdi, [r14 + ENTRY_VAL]
+    call zval_to_int
+    mov [rsp + BUF_SIZE], rax
+    test rax, rax
+    jle .id_next
+    mov rdi, r13
+    mov rsi, rax
+    call arr_get_int
+    test rax, rax
+    jnz .id_next                ; already cached
+    test ebx, ebx
+    jz .id_first
+    lea rdi, [rsp]
+    mov esi, ','
+    call buf_append_byte
+.id_first:
+    lea rdi, [rsp]
+    mov rsi, [rsp + BUF_SIZE]
+    call buf_append_i64
+    inc ebx
+.id_next:
+    mov r14, [r14 + ENTRY_NEXT]
+    jmp .id_loop
+.ids_done:
+    test ebx, ebx
+    jz .out
+    lea rdi, [rsp]
+    mov esi, ')'
+    call buf_append_byte
+    lea rdi, [rsp]
+    call buf_to_str
+    mov rdi, rax
+    mov rsi, WPDB_OBJECT
+    call wpdb_get_results
+    test rax, rax
+    jz .out
+    mov r14, [rax + ARR_HEAD]
+.row_loop:
+    test r14, r14
+    jz .out
+    mov rbx, [r14 + ENTRY_VAL]  ; ZVal* row
+    mov rdi, [rbx + ZVAL_VAL]
+    lea rsi, [s_ID]
+    call _arr_get_int_field
+    mov rdi, r13
+    mov rsi, rax
+    mov rdx, rbx
+    call arr_set_int
+    mov r14, [r14 + ENTRY_NEXT]
+    jmp .row_loop
+.out:
+    add rsp, BUF_SIZE + 8
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+.rv:
     ret
 
 ; ============================================================================

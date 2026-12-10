@@ -4,3 +4,4 @@
 !static/
 !deploy/entrypoint.sh
 !deploy/seed.sql
+!deploy/shop/

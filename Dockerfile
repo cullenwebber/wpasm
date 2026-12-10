@@ -26,6 +26,7 @@ RUN apk add --no-cache mariadb mariadb-client stunnel rclone && \
 COPY --from=builder /src/build/wp-fcgi /usr/local/bin/wp-fcgi
 COPY static/ /var/www/wordpress/
 COPY deploy/seed.sql /opt/wp-asm/seed.sql
+COPY deploy/shop/shop-demo.sql /opt/wp-asm/shop-demo.sql
 COPY deploy/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
 

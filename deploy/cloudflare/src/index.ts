@@ -21,6 +21,7 @@ export interface Env {
   R2_ACCESS_KEY_ID?: string;
   R2_SECRET_ACCESS_KEY?: string;
   WP_R2_PATH?: string;
+  WPASM_LOGIN_SLUG?: string;
   WP_R2_SYNC_INTERVAL?: string;
 }
 
@@ -55,6 +56,7 @@ export class WpAssemblyContainer extends Container<Env> {
       R2_ACCESS_KEY_ID: env.R2_ACCESS_KEY_ID ?? "",
       R2_SECRET_ACCESS_KEY: env.R2_SECRET_ACCESS_KEY ?? "",
       WP_R2_PATH: env.WP_R2_PATH ?? "wpasm/db.sql.gz",
+      WPASM_LOGIN_SLUG: env.WPASM_LOGIN_SLUG ?? "",
       WP_R2_SYNC_INTERVAL: env.WP_R2_SYNC_INTERVAL ?? "5",
     };
   }

@@ -108,7 +108,8 @@ R2_PATH="${WP_R2_PATH:-wpasm/db.sql.gz}"
 R2_INTERVAL="${WP_R2_SYNC_INTERVAL:-5}"
 
 db_checksum() {
-    mariadb --socket=/run/mysqld/mysqld.sock -N -B "$WP_DB_NAME" -e "
+    # Prints nothing when MariaDB is unreachable, so callers never mistake a dead DB for a change.
+    sums=$(mariadb --socket=/run/mysqld/mysqld.sock -N -B "$WP_DB_NAME" -e "
         CHECKSUM TABLE
             ${WP_TABLE_PREFIX}options,
             ${WP_TABLE_PREFIX}posts,
@@ -117,8 +118,12 @@ db_checksum() {
             ${WP_TABLE_PREFIX}categories,
             ${WP_TABLE_PREFIX}post2cat,
             ${WP_TABLE_PREFIX}postmeta,
-            ${WP_TABLE_PREFIX}links;
-    " 2>/dev/null | sha256sum | awk '{print $1}'
+            ${WP_TABLE_PREFIX}links,
+            ${WP_TABLE_PREFIX}shop_orders,
+            ${WP_TABLE_PREFIX}shop_order_items;
+    " 2>/dev/null) || return 0
+    [ -z "$sums" ] && return 0
+    printf '%s' "$sums" | sha256sum | awk '{print $1}'
 }
 
 r2_sync_if_changed() {
@@ -129,13 +134,22 @@ r2_sync_if_changed() {
     if [ "$cur_hash" = "$prev_hash" ]; then
         return 0
     fi
-    if mariadb-dump --socket=/run/mysqld/mysqld.sock --single-transaction --quick "$WP_DB_NAME" 2>/dev/null | gzip -c > /tmp/wp_sync.sql.gz.tmp; then
+    # Dump to a plain file first: a failed or truncated dump (e.g. MariaDB already stopping
+    # during shutdown) must never be uploaded over the last good snapshot in R2.
+    if mariadb-dump --socket=/run/mysqld/mysqld.sock --single-transaction --quick "$WP_DB_NAME" > /tmp/wp_sync.sql.tmp 2>/dev/null \
+        && tail -n 1 /tmp/wp_sync.sql.tmp | grep -q '^-- Dump completed' \
+        && grep -q "CREATE TABLE \`${WP_TABLE_PREFIX}options\`" /tmp/wp_sync.sql.tmp \
+        && gzip -c /tmp/wp_sync.sql.tmp > /tmp/wp_sync.sql.gz.tmp; then
+        rm -f /tmp/wp_sync.sql.tmp
         mv -f /tmp/wp_sync.sql.gz.tmp /tmp/wp_sync.sql.gz
         if rclone copyto /tmp/wp_sync.sql.gz "$R2_REMOTE_TARGET" --s3-no-check-bucket --retries 2 --low-level-retries 2 --contimeout 5s >/dev/null 2>&1; then
             printf '%s' "$cur_hash" > "$LAST_HASH_FILE"
             echo "wpasm: synced MariaDB snapshot to s3://${R2_BKT}/${R2_PATH}" >&2
         fi
         rm -f /tmp/wp_sync.sql.gz
+    else
+        echo "wpasm: skipped R2 sync (database dump failed or incomplete)" >&2
+        rm -f /tmp/wp_sync.sql.tmp /tmp/wp_sync.sql.gz.tmp
     fi
 }
 
@@ -194,10 +208,53 @@ if [ -z "${WP_DB_HOST:-}" ] || [ "${WP_DB_HOST:-}" = "127.0.0.1" ] || [ "${WP_DB
         # Restore persisted database from R2 if replica exists!
         if rclone copyto "$R2_REMOTE_TARGET" /tmp/wp_restore.sql.gz --s3-no-check-bucket --retries 2 --low-level-retries 2 --contimeout 5s >/dev/null 2>&1; then
             echo "wpasm: restoring MariaDB from s3://${R2_BKT}/${R2_PATH}..." >&2
-            gunzip -c /tmp/wp_restore.sql.gz | mariadb --socket=/run/mysqld/mysqld.sock --force "$WP_DB_NAME" >/dev/null 2>&1 || true
+            if gunzip -c /tmp/wp_restore.sql.gz 2>/dev/null | grep -q "CREATE TABLE \`${WP_TABLE_PREFIX}options\`"; then
+                gunzip -c /tmp/wp_restore.sql.gz | mariadb --socket=/run/mysqld/mysqld.sock --force "$WP_DB_NAME" >/dev/null 2>&1 || true
+            else
+                echo "wpasm: R2 snapshot is empty or invalid; keeping the seeded database" >&2
+            fi
             rm -f /tmp/wp_restore.sql.gz
         else
             echo "wpasm: R2 persistence active (s3://${R2_BKT}/${R2_PATH}, interval=${R2_INTERVAL}s)" >&2
+        fi
+    fi
+
+    SHOP_SEEDED=0   # set to 1 by any first-boot DB change below, so it is pushed to R2 immediately
+    # WPASM_LOGIN_SLUG (a Worker secret, never committed): on a database with no saved
+    # WPASM Security settings yet, activate the plugin and set its custom login slug.
+    if [ -n "${WPASM_LOGIN_SLUG:-}" ]; then
+        HAS_SEC=$(mariadb --socket=/run/mysqld/mysqld.sock -N -B "$WP_DB_NAME" \
+            -e "SELECT COUNT(*) FROM ${WP_TABLE_PREFIX}options WHERE option_name='wpasm_security_settings';" 2>/dev/null || echo 1)
+        SLUG_SAFE=$(printf '%s' "$WPASM_LOGIN_SLUG" | tr -cd 'A-Za-z0-9_-')
+        if [ "$HAS_SEC" = "0" ] && [ -n "$SLUG_SAFE" ]; then
+            echo "wpasm: enabling WPASM Security with custom login slug from WPASM_LOGIN_SLUG" >&2
+            mariadb --socket=/run/mysqld/mysqld.sock "$WP_DB_NAME" -e "
+                INSERT INTO ${WP_TABLE_PREFIX}options (option_name, option_value, autoload)
+                    VALUES ('wpasm_security_settings', 'custom_login_slug=${SLUG_SAFE}', 'yes');
+                UPDATE ${WP_TABLE_PREFIX}options SET option_value = IF(
+                    option_value LIKE 'a:%:{%}',
+                    CONCAT('a:', CAST(SUBSTRING_INDEX(SUBSTRING(option_value, 3), ':', 1) AS UNSIGNED) + 1, ':{',
+                           SUBSTRING(option_value, LOCATE('{', option_value) + 1, LENGTH(option_value) - LOCATE('{', option_value) - 1),
+                           'i:98;s:33:\"wpasm-security/wpasm-security.php\";}'),
+                    'a:1:{i:0;s:33:\"wpasm-security/wpasm-security.php\";}')
+                  WHERE option_name = 'active_plugins' AND option_value NOT LIKE '%wpasm-security.php%';" \
+                >/dev/null 2>&1 && SHOP_SEEDED=1 || echo "wpasm: WPASM_LOGIN_SLUG bootstrap failed" >&2
+        fi
+    fi
+
+    # One-time WP Shop demo store: runs only when the (seeded or R2-restored) DB has never
+    # had the shop installed. IDs are offset past existing posts; active plugins are kept.
+    if [ -f /opt/wp-asm/shop-demo.sql ] && [ "${WP_SHOP_DEMO:-1}" = "1" ]; then
+        HAS_SHOP=$(mariadb --socket=/run/mysqld/mysqld.sock -N -B "$WP_DB_NAME" \
+            -e "SELECT COUNT(*) FROM ${WP_TABLE_PREFIX}options WHERE option_name='shop_db_version';" 2>/dev/null || echo 1)
+        if [ "$HAS_SHOP" = "0" ]; then
+            echo "wpasm: installing WP Shop demo store..." >&2
+            if mariadb --socket=/run/mysqld/mysqld.sock "$WP_DB_NAME" < /opt/wp-asm/shop-demo.sql >/tmp/shop-demo.log 2>&1; then
+                SHOP_SEEDED=1
+            else
+                echo "wpasm: WP Shop demo install failed:" >&2
+                cat /tmp/shop-demo.log >&2
+            fi
         fi
     fi
 
@@ -217,7 +274,11 @@ if [ -z "${WP_DB_HOST:-}" ] || [ "${WP_DB_HOST:-}" = "127.0.0.1" ] || [ "${WP_DB
 
     # Start background R2 sync loop (zero R2 calls when DB checksum is unchanged!)
     if [ "$USE_R2" = "1" ]; then
-        db_checksum > "$LAST_HASH_FILE" || true
+        if [ "$SHOP_SEEDED" = "1" ]; then
+            : > "$LAST_HASH_FILE"   # force first loop to persist the freshly installed shop to R2
+        else
+            db_checksum > "$LAST_HASH_FILE" || true
+        fi
         (
             while true; do
                 sleep "$R2_INTERVAL"
